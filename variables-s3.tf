@@ -164,6 +164,18 @@ variable "short_system_name" {
 #          prefix: <prefix> # (optional)
 #          tags: # (optional) defaults to {}
 #            key: value # (optional) additional tags can be added here
+#    batch_job: # (optional) defaults to {} - S3 Batch Replication, copies objects that existed before the rules.
+#               # The job itself is started with the command in the replication_job_command output.
+#      create_role: true | false # (optional) defaults to false - creates the IAM role that S3 Batch Operations
+#                                # assumes. Requires versioning: true.
+#      role_name: <IAM role name> # (optional) defaults to <bucket name>-batch-replication, shortened with a hash
+#                                # when it exceeds 64 characters
+#      object_statuses: [NONE, FAILED, COMPLETED, REPLICA] # (optional) defaults to [NONE, FAILED] - replication
+#                                # statuses to include: never replicated, failed, already replicated, replicas
+#      report_bucket: <bucket ARN> # (optional) defaults to null (no report) - bucket for the completion report,
+#                                # must not be this bucket
+#      report_prefix: <prefix> # (optional) defaults to batch-replication-report, without trailing slash
+#      report_kms_key_arn: <KMS Key ARN> # (optional) only if report_bucket is encrypted with SSE-KMS
 #  replication_destination: # (optional) defaults to {} - lets other buckets replicate INTO this bucket
 #    create_role: true | false # (optional) defaults to false - creates the IAM role S3 assumes to replicate
 #                              # the source buckets into this bucket. Requires versioning: true.

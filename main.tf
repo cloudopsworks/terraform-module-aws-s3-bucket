@@ -65,6 +65,12 @@ module "this" {
   versioning                                 = local.versioning
   object_lock_enabled                        = try(var.bucket_config.object_lock.enabled, false)
   object_lock_configuration                  = try(var.bucket_config.object_lock.configuration, {})
-  replication_configuration                  = try(var.bucket_config.replication, {})
-  tags                                       = merge(try(var.bucket_config.tags, {}), local.all_tags)
+  # Only the keys the upstream module reads: passing the whole object would make its resource count unknown
+  # as soon as any batch_job attribute is unknown at plan time.
+  replication_configuration = merge(
+    try({ role = var.bucket_config.replication.role }, {}),
+    try({ rule = var.bucket_config.replication.rule }, {}),
+    try({ rules = var.bucket_config.replication.rules }, {})
+  )
+  tags = merge(try(var.bucket_config.tags, {}), local.all_tags)
 }

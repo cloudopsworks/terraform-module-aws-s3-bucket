@@ -134,6 +134,13 @@ bucket_config: {} # (Optional) S3 bucket settings object. Default: {}. Uncomment
 #           prefix: critical/ # (Optional) Applies the rule only to objects with this prefix.
 #           tags: # (Optional) Tag filter map. Default: {}.
 #             replication: enabled # (Optional) Example tag filter entry.
+#     batch_job: # (Optional) S3 Batch Replication, which copies objects that existed before the rules. Start the job with the command in the replication_job_command output. Default: {}.
+#       create_role: false # (Optional) Creates the IAM role that S3 Batch Operations assumes to run the job. Requires versioning: true. Default: false.
+#       role_name: "" # (Optional) IAM role name, up to 64 characters. Default: bucket name plus "-batch-replication", shortened with a hash when too long.
+#       object_statuses: [NONE, FAILED] # (Optional) Replication statuses to include. Valid values: NONE (never replicated), FAILED, COMPLETED (already replicated), REPLICA (copied from another bucket). Default: [NONE, FAILED].
+#       report_bucket: arn:aws:s3:::reports-bucket # (Optional) Bucket ARN for the completion report. Must not be this bucket. Default: null (no report).
+#       report_prefix: batch-replication-report # (Optional) Report prefix, without trailing slash. Default: batch-replication-report.
+#       report_kms_key_arn: "" # (Optional) KMS key ARN, only when report_bucket is encrypted with SSE-KMS. Default: null.
 #
 #   replication_destination: # (Optional) Lets other buckets in the same AWS account replicate into this bucket. Default: {}.
 #     create_role: false # (Optional) Creates the IAM role S3 assumes to replicate the source buckets into this bucket. Requires versioning: true. Default: false.

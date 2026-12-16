@@ -57,6 +57,7 @@ This Terraform module provides a comprehensive solution for managing AWS S3 buck
 - Object lock capabilities
 - Cross-region replication
 - Optional IAM role that lets other buckets replicate into this bucket
+- Optional IAM role and command for replicating existing objects with S3 Batch Replication
 - Security policies including:
   * Public access controls
   * Transport security enforcement
@@ -102,13 +103,27 @@ Use the `replication_role_arn` output as `bucket_config.replication.role` on eac
 AWS account as this bucket. For a source bucket in another account, create the role in that account and allow it through
 `bucket_config.policy` on this bucket. Leave `access_control_translation` unset in same-account rules.
 
-**New objects only:** S3 replicates objects written after the rule is in place. This role does not cover S3 Batch
-Replication, which is what copies existing objects.
+**New objects only:** S3 replicates objects written after the rule is in place. To copy existing objects, see
+*Replicating existing objects* below.
 
 **Avoiding a dependency cycle:** the source bucket needs this role's ARN, and this bucket needs the source bucket's ARN.
 Write the source ARN as a literal value here, and let the source deployment depend on this one. The source bucket name
 must be known in advance, so either the bucket already exists or it sets `random_bucket_suffix: false`.
 Apply this bucket before planning the source: its replication settings need the role ARN to be known.
+
+### Replicating existing objects
+
+Replication rules only cover new objects. Objects that were already in the bucket are copied by an S3 Batch
+Replication job, which applies the bucket's own replication rules to them. Two IAM roles take part:
+
+| Role | Assumed by | Set up with |
+|------|------------|-------------|
+| Replication role | `s3.amazonaws.com` | `bucket_config.replication.role`, for example the destination's `replication_role_arn` output |
+| Job role | `batchoperations.s3.amazonaws.com` | `bucket_config.replication.batch_job.create_role: true` on the source bucket |
+
+The Terraform AWS provider cannot create S3 batch jobs, so the module creates the job role and returns the AWS CLI
+command that starts the job in the `replication_job_command` output. Nothing is copied until you run it. See
+*Initial replication of an existing bucket* in the examples for the full procedure.
 
 ## Usage
 
@@ -278,6 +293,13 @@ bucket_config: {} # (Optional) S3 bucket settings object. Default: {}. Uncomment
 #           prefix: critical/ # (Optional) Applies the rule only to objects with this prefix.
 #           tags: # (Optional) Tag filter map. Default: {}.
 #             replication: enabled # (Optional) Example tag filter entry.
+#     batch_job: # (Optional) S3 Batch Replication, which copies objects that existed before the rules. Start the job with the command in the replication_job_command output. Default: {}.
+#       create_role: false # (Optional) Creates the IAM role that S3 Batch Operations assumes to run the job. Requires versioning: true. Default: false.
+#       role_name: "" # (Optional) IAM role name, up to 64 characters. Default: bucket name plus "-batch-replication", shortened with a hash when too long.
+#       object_statuses: [NONE, FAILED] # (Optional) Replication statuses to include. Valid values: NONE (never replicated), FAILED, COMPLETED (already replicated), REPLICA (copied from another bucket). Default: [NONE, FAILED].
+#       report_bucket: arn:aws:s3:::reports-bucket # (Optional) Bucket ARN for the completion report. Must not be this bucket. Default: null (no report).
+#       report_prefix: batch-replication-report # (Optional) Report prefix, without trailing slash. Default: batch-replication-report.
+#       report_kms_key_arn: "" # (Optional) KMS key ARN, only when report_bucket is encrypted with SSE-KMS. Default: null.
 #
 #   replication_destination: # (Optional) Lets other buckets in the same AWS account replicate into this bucket. Default: {}.
 #     create_role: false # (Optional) Creates the IAM role S3 assumes to replicate the source buckets into this bucket. Requires versioning: true. Default: false.
@@ -358,6 +380,8 @@ inputs = {
 | `bucket_website_domain` | Website domain name (when website hosting is configured) |
 | `bucket_website_endpoint` | Website endpoint URL (when website hosting is configured) |
 | `replication_role_arn` | ARN of the IAM role for replicating into this bucket (when `replication_destination.create_role` is true) |
+| `replication_job_role_arn` | ARN of the IAM role for Batch Replication jobs (when `replication.batch_job.create_role` is true) |
+| `replication_job_command` | AWS CLI command that starts a Batch Replication job (when `replication.batch_job.create_role` is true) |
 
 ## Quick Start
 
@@ -557,6 +581,95 @@ inputs = {
 }
 ```
 
+## Initial replication of an existing bucket
+
+This example takes `myorg-data`, a bucket that already holds objects, and replicates all of it to
+`myorg-data-replica` in the same AWS account. New objects are copied by the replication rule, existing objects by a
+one-time S3 Batch Replication job.
+
+`myorg-data` must already be managed by this module. If it was created elsewhere, import it into the deployment first,
+otherwise the apply tries to create a bucket whose name is taken. The YAML below shows only the replication settings:
+add them to your existing `bucket_config` and keep everything else as it is.
+
+**1. Apply the destination bucket.** It creates the replication role used by the source bucket.
+
+```yaml
+# data-replica/inputs.yaml
+name: myorg-data-replica
+random_bucket_suffix: false
+bucket_config:
+  versioning: true
+  replication_destination:
+    create_role: true
+    source_buckets:
+      - arn:aws:s3:::myorg-data
+```
+
+**2. Apply the source bucket** with the replication rule and the job role. `report_bucket` must already exist and
+cannot be the source bucket, because the reports would be replicated too.
+
+```yaml
+# data/inputs.yaml
+name: myorg-data
+random_bucket_suffix: false
+bucket_config:
+  versioning: true
+  replication:
+    role: arn:aws:iam::123456789012:role/myorg-data-replica-replication # replication_role_arn output of data-replica
+    rules:
+      - id: replicate-all
+        status: true
+        delete_marker_replication: false
+        destination:
+          bucket: arn:aws:s3:::myorg-data-replica
+    batch_job:
+      create_role: true
+      report_bucket: arn:aws:s3:::myorg-reports
+```
+
+**3. Start the job.** Wait a few minutes after step 2 for the replication rule to take effect. Review the command
+first: the job starts without further confirmation, and AWS charges for the job, the requests and any data transfer.
+
+```sh
+cd data
+terragrunt output -raw replication_job_command          # review
+JOB_ID=$(sh -c "$(terragrunt output -raw replication_job_command) --query JobId --output text")
+```
+
+The person or pipeline running it needs `s3:CreateJob`, `s3:DescribeJob`, `iam:PassRole` on the job role, and read
+access to the Terraform state. Step 5 also needs `s3:GetObject` on both buckets.
+
+**4. Follow the job** until its status is `Complete`, `Failed` or `Cancelled`. If it is `Complete`, check
+`NumberOfTasksFailed`. Otherwise, read `Failures`:
+
+```sh
+aws s3control describe-job --region us-east-1 --account-id 123456789012 --job-id "$JOB_ID" \
+  --query 'Job.{Status:Status,Progress:ProgressSummary,Failures:FailureReasons}'
+```
+
+**5. Check an object** that existed before step 2. The source shows `COMPLETED`, the copy shows `REPLICA`:
+
+```sh
+aws s3api head-object --bucket myorg-data --key path/to/object --query ReplicationStatus
+aws s3api head-object --bucket myorg-data-replica --key path/to/object --query ReplicationStatus
+```
+
+**6. Finish.** If some tasks failed, find the reason in the report under `batch-replication-report/`, fix it, and run
+the command again: by default it only picks up objects that were never replicated or that failed. Once everything is
+copied, set `batch_job.create_role: false` to remove the job role. Replication of new objects is not affected.
+
+Before starting the job, keep in mind:
+
+- Disable lifecycle rules on both buckets while the job runs, or the copy can end up different from the source.
+- Objects in Glacier Flexible Retrieval or Glacier Deep Archive are not replicated. Objects in the Intelligent-Tiering
+  archive tiers must be restored first.
+- All versions of each object are replicated, not only the latest one.
+- To fill a new destination with objects that were already replicated elsewhere, set
+  `object_statuses: [NONE, FAILED, COMPLETED]`.
+- For SSE-KMS, the replication rule and the replication role need the KMS settings described in
+  *Replicating other buckets into this bucket*. The job role only needs `report_kms_key_arn`, and only when the report
+  bucket uses SSE-KMS. That key's policy must also allow the job role.
+
 
 
 ## Makefile Targets
@@ -598,12 +711,17 @@ Available targets:
 | Name | Type |
 | ---- | ---- |
 | [aws_iam_role.replication](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
+| [aws_iam_role.replication_job](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role_policy.replication](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
+| [aws_iam_role_policy.replication_job](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [random_string.random](https://registry.terraform.io/providers/hashicorp/random/latest/docs/resources/string) | resource |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
 | [aws_iam_policy_document.replication](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.replication_assume_role](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
+| [aws_iam_policy_document.replication_job](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
+| [aws_iam_policy_document.replication_job_assume_role](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
+| [aws_partition.replication_job](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
 | [aws_region.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/region) | data source |
 
 ## Inputs
@@ -631,6 +749,8 @@ Available targets:
 | <a name="output_bucket_regional_domain_name"></a> [bucket\_regional\_domain\_name](#output\_bucket\_regional\_domain\_name) | The region-specific domain name of the S3 bucket, suitable for CloudFront and other regional endpoints. |
 | <a name="output_bucket_website_domain"></a> [bucket\_website\_domain](#output\_bucket\_website\_domain) | The domain of the website endpoint, populated only when static website hosting is configured. |
 | <a name="output_bucket_website_endpoint"></a> [bucket\_website\_endpoint](#output\_bucket\_website\_endpoint) | The website endpoint URL, populated only when static website hosting is configured. |
+| <a name="output_replication_job_command"></a> [replication\_job\_command](#output\_replication\_job\_command) | AWS CLI command that starts a Batch Replication job for the existing objects of this bucket, null unless bucket\_config.replication.batch\_job.create\_role is true. |
+| <a name="output_replication_job_role_arn"></a> [replication\_job\_role\_arn](#output\_replication\_job\_role\_arn) | The ARN of the IAM role for S3 Batch Replication jobs that replicate the existing objects of this bucket, null unless bucket\_config.replication.batch\_job.create\_role is true. |
 | <a name="output_replication_role_arn"></a> [replication\_role\_arn](#output\_replication\_role\_arn) | The ARN of the IAM role that S3 assumes to replicate source buckets into this bucket, null unless bucket\_config.replication\_destination.create\_role is true. |
 
 

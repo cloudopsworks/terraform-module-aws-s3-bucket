@@ -162,6 +162,21 @@ variable "short_system_name" {
 #          prefix: <prefix> # (optional)
 #          tags: # (optional) defaults to {}
 #            key: value # (optional) additional tags can be added here
+#  replication_destination: # (optional) defaults to {} - lets other buckets replicate INTO this bucket
+#    create_role: true | false # (optional) defaults to false - creates the IAM role S3 assumes to replicate
+#                              # the source buckets into this bucket. Requires versioning: true.
+#                              # Only for source buckets in this bucket's own AWS account.
+#    role_name: <IAM role name> # (optional) defaults to <bucket name>-replication, shortened with a hash
+#                              # when it exceeds 64 characters
+#    source_buckets: # (required when create_role is true) source bucket ARNs, no wildcards or object paths
+#      - <source bucket ARN>
+#    source_kms_key_arns: # (optional) defaults to [] - KMS key ARNs that encrypt the source objects,
+#                         # only for SSE-KMS sources
+#      - <KMS Key ARN>
+#    kms_key_arn: <KMS Key ARN> # (optional) key that encrypts the replicas in this bucket, defaults to
+#                               # kms_master_key_id in server_side_encryption_configuration. Required when
+#                               # that value is a key ID or alias, or when replicas use a different key.
+#                               # Must be in this bucket's region.
 #  tags: # (optional) defaults to {}
 #    key: value # (optional) additional tags can be added here
 variable "bucket_config" {

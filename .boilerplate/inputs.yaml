@@ -134,4 +134,13 @@ bucket_config: {} # (Optional) S3 bucket settings object. Default: {}. Uncomment
 #           tags: # (Optional) Tag filter map. Default: {}.
 #             replication: enabled # (Optional) Example tag filter entry.
 #
+#   replication_destination: # (Optional) Lets other buckets in the same AWS account replicate into this bucket. Default: {}.
+#     create_role: false # (Optional) Creates the IAM role S3 assumes to replicate the source buckets into this bucket. Requires versioning: true. Default: false.
+#     role_name: "" # (Optional) IAM role name, up to 64 characters. Default: bucket name plus "-replication", shortened with a hash when too long.
+#     source_buckets: # (Required when create_role is true) Source bucket ARNs allowed to replicate into this bucket. Wildcards and object paths are rejected. Default: [].
+#       - arn:aws:s3:::source-bucket
+#     source_kms_key_arns: # (Optional) KMS key ARNs that encrypt the source objects. Only for SSE-KMS sources. Default: [].
+#       - arn:aws:kms:us-east-1:123456789012:key/22222222-2222-2222-2222-222222222222
+#     kms_key_arn: "" # (Optional) KMS key ARN that encrypts the replicas, in this bucket's region. Required when kms_master_key_id is a key ID or alias, or when replicas use a different key. Default: kms_master_key_id from server_side_encryption_configuration.
+#
 #   tags: {} # (Optional) Additional tags merged only into this bucket's tags. Default: {}.

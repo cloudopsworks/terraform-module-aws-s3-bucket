@@ -51,7 +51,7 @@ This Terraform module provides a comprehensive solution for managing AWS S3 buck
 
 - Flexible bucket naming with optional prefixes and random suffixes
 - Versioning configuration with state management
-- Server-side encryption with AWS KMS support
+- Server-side encryption with AWS KMS support and optional S3 Bucket Keys
 - Lifecycle rules for object management
 - Website hosting configuration
 - Object lock capabilities
@@ -181,6 +181,7 @@ bucket_config: {} # (Optional) S3 bucket settings object. Default: {}. Uncomment
 #
 #   server_side_encryption_configuration: # (Optional) Default server-side encryption settings. Default: {}.
 #     rule:
+#       bucket_key_enabled: false # (Optional) Enables S3 Bucket Keys, which reduce KMS requests and cost. Only effective when sse_algorithm is aws:kms. Applies to new objects only. Default: false.
 #       apply_server_side_encryption_by_default:
 #         sse_algorithm: AES256 # (Optional) Default encryption algorithm. Valid values: AES256, aws:kms.
 #         kms_master_key_id: arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000 # (Optional) KMS key ARN or ID when sse_algorithm is aws:kms. Default: null.

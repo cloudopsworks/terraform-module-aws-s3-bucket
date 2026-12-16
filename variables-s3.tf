@@ -72,6 +72,8 @@ variable "short_system_name" {
 #    restrict_public_buckets: true | false    # (optional) defaults to true
 #  server_side_encryption_configuration: # (optional) defaults to {}
 #    rule:
+#      bucket_key_enabled: true | false # (optional) defaults to false - S3 Bucket Keys, reduces KMS requests
+#                                       # and cost, only effective with aws:kms. Applies to new objects only.
 #      apply_server_side_encryption_by_default:
 #        sse_algorithm: AES256 | aws:kms
 #        kms_master_key_id: <KMS Key ARN> # (optional) only if sse_algorithm is aws:kms

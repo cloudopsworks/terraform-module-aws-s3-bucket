@@ -21,6 +21,18 @@ variables:
     type: map
     default: {}
     confirm: true
+  - name: kms_module_enabled
+    order: 2
+    description: "Enable KMS Module, and enable KMS key dependency."
+    type: bool
+    default: false
+    confirm: true
+  - name: kms_module_path
+    order: 3
+    description: "KMS Module Path"
+    type: string
+    default: "../kms"
+    confirm: true
   # End - Generic Boilerplate Variables Setup
 
 hooks:

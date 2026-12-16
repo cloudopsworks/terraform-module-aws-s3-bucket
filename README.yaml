@@ -32,11 +32,13 @@ introduction: |-
 
   - Flexible bucket naming with optional prefixes and random suffixes
   - Versioning configuration with state management
-  - Server-side encryption with AWS KMS support
+  - Server-side encryption with AWS KMS support and optional S3 Bucket Keys
   - Lifecycle rules for object management
   - Website hosting configuration
   - Object lock capabilities
   - Cross-region replication
+  - Optional IAM role that lets other buckets replicate into this bucket
+  - Optional IAM role and command for replicating existing objects with S3 Batch Replication
   - Security policies including:
     * Public access controls
     * Transport security enforcement
@@ -63,6 +65,46 @@ introduction: |-
   rolls that default back, so applying it against a `v1.3.0` bucket re-enables ACLs and applies the `private` ACL.
   Pin `object_ownership: BucketOwnerEnforced` in `bucket_config` for any bucket that must keep ACLs disabled, and
   review the plan before applying.
+
+  ### Replicating other buckets into this bucket
+
+  Set `bucket_config.replication_destination.create_role: true` to create the IAM role that S3 assumes to copy objects
+  from the buckets in `source_buckets` into this one. It is off by default and creates no resources until enabled.
+  Use the `replication_role_arn` output as `bucket_config.replication.role` on each source bucket.
+
+  | Requirement | Detail |
+  |-------------|--------|
+  | Versioning | Must be enabled on this bucket (`versioning: true`, checked at plan time) and on every source bucket. |
+  | Source buckets | Listed by ARN. The role can read only these buckets and write only to this one. |
+  | SSE-KMS sources | List the source keys in `source_kms_key_arns`. In the source bucket's rule, enable `sse_kms_encrypted_objects` and set `replica_kms_key_id` to the key that encrypts the replicas. |
+  | Replica KMS key | The role gets access to the key in `server_side_encryption_configuration`. Set `kms_key_arn` when the replicas use a different key, or when that value is a key ID or alias. The key must be in this bucket's region. |
+  | KMS key policies | Each key policy must allow IAM policies in the account to grant access to the key. |
+
+  **Same account only:** S3 uses a role from the source bucket's account, so this role serves source buckets in the same
+  AWS account as this bucket. For a source bucket in another account, create the role in that account and allow it through
+  `bucket_config.policy` on this bucket. Leave `access_control_translation` unset in same-account rules.
+
+  **New objects only:** S3 replicates objects written after the rule is in place. To copy existing objects, see
+  *Replicating existing objects* below.
+
+  **Avoiding a dependency cycle:** the source bucket needs this role's ARN, and this bucket needs the source bucket's ARN.
+  Write the source ARN as a literal value here, and let the source deployment depend on this one. The source bucket name
+  must be known in advance, so either the bucket already exists or it sets `random_bucket_suffix: false`.
+  Apply this bucket before planning the source: its replication settings need the role ARN to be known.
+
+  ### Replicating existing objects
+
+  Replication rules only cover new objects. Objects that were already in the bucket are copied by an S3 Batch
+  Replication job, which applies the bucket's own replication rules to them. Two IAM roles take part:
+
+  | Role | Assumed by | Set up with |
+  |------|------------|-------------|
+  | Replication role | `s3.amazonaws.com` | `bucket_config.replication.role`, for example the destination's `replication_role_arn` output |
+  | Job role | `batchoperations.s3.amazonaws.com` | `bucket_config.replication.batch_job.create_role: true` on the source bucket |
+
+  The Terraform AWS provider cannot create S3 batch jobs, so the module creates the job role and returns the AWS CLI
+  command that starts the job in the `replication_job_command` output. Nothing is copied until you run it. See
+  *Initial replication of an existing bucket* in the examples for the full procedure.
 
 # How to use this project
 usage: |-
@@ -130,6 +172,7 @@ usage: |-
   #
   #   server_side_encryption_configuration: # (Optional) Default server-side encryption settings. Default: {}.
   #     rule:
+  #       bucket_key_enabled: false # (Optional) Enables S3 Bucket Keys, which reduce KMS requests and cost. Only effective when sse_algorithm is aws:kms. Applies to new objects only. Default: false.
   #       apply_server_side_encryption_by_default:
   #         sse_algorithm: AES256 # (Optional) Default encryption algorithm. Valid values: AES256, aws:kms.
   #         kms_master_key_id: arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000 # (Optional) KMS key ARN or ID when sse_algorithm is aws:kms. Default: null.
@@ -226,6 +269,22 @@ usage: |-
   #           prefix: critical/ # (Optional) Applies the rule only to objects with this prefix.
   #           tags: # (Optional) Tag filter map. Default: {}.
   #             replication: enabled # (Optional) Example tag filter entry.
+  #     batch_job: # (Optional) S3 Batch Replication, which copies objects that existed before the rules. Start the job with the command in the replication_job_command output. Default: {}.
+  #       create_role: false # (Optional) Creates the IAM role that S3 Batch Operations assumes to run the job. Requires versioning: true. Default: false.
+  #       role_name: "" # (Optional) IAM role name, up to 64 characters. Default: bucket name plus "-batch-replication", shortened with a hash when too long.
+  #       object_statuses: [NONE, FAILED] # (Optional) Replication statuses to include. Valid values: NONE (never replicated), FAILED, COMPLETED (already replicated), REPLICA (copied from another bucket). Default: [NONE, FAILED].
+  #       report_bucket: arn:aws:s3:::reports-bucket # (Optional) Bucket ARN for the completion report. Must not be this bucket. Default: null (no report).
+  #       report_prefix: batch-replication-report # (Optional) Report prefix, without trailing slash. Default: batch-replication-report.
+  #       report_kms_key_arn: "" # (Optional) KMS key ARN, only when report_bucket is encrypted with SSE-KMS. Default: null.
+  #
+  #   replication_destination: # (Optional) Lets other buckets in the same AWS account replicate into this bucket. Default: {}.
+  #     create_role: false # (Optional) Creates the IAM role S3 assumes to replicate the source buckets into this bucket. Requires versioning: true. Default: false.
+  #     role_name: "" # (Optional) IAM role name, up to 64 characters. Default: bucket name plus "-replication", shortened with a hash when too long.
+  #     source_buckets: # (Required when create_role is true) Source bucket ARNs allowed to replicate into this bucket. Wildcards and object paths are rejected. Default: [].
+  #       - arn:aws:s3:::source-bucket
+  #     source_kms_key_arns: # (Optional) KMS key ARNs that encrypt the source objects. Only for SSE-KMS sources. Default: [].
+  #       - arn:aws:kms:us-east-1:123456789012:key/22222222-2222-2222-2222-222222222222
+  #     kms_key_arn: "" # (Optional) KMS key ARN that encrypts the replicas, in this bucket's region. Required when kms_master_key_id is a key ID or alias, or when replicas use a different key. Default: kms_master_key_id from server_side_encryption_configuration.
   #
   #   tags: {} # (Optional) Additional tags merged only into this bucket's tags. Default: {}.
   ```
@@ -296,6 +355,9 @@ usage: |-
   | `bucket_region` | The AWS region the bucket resides in |
   | `bucket_website_domain` | Website domain name (when website hosting is configured) |
   | `bucket_website_endpoint` | Website endpoint URL (when website hosting is configured) |
+  | `replication_role_arn` | ARN of the IAM role for replicating into this bucket (when `replication_destination.create_role` is true) |
+  | `replication_job_role_arn` | ARN of the IAM role for Batch Replication jobs (when `replication.batch_job.create_role` is true) |
+  | `replication_job_command` | AWS CLI command that starts a Batch Replication job (when `replication.batch_job.create_role` is true) |
 # Example usage
 examples: |-
   ## Simple private bucket with encryption and TLS enforcement
@@ -382,8 +444,9 @@ examples: |-
         role = "arn:aws:iam::123456789012:role/s3-replication-role"
         rules = [
           {
-            id     = "replicate-all"
-            status = true
+            id                        = "replicate-all"
+            status                    = true
+            delete_marker_replication = false
             destination = {
               bucket        = "arn:aws:s3:::myorg-critical-data-replica"
               storage_class = "STANDARD_IA"
@@ -394,6 +457,152 @@ examples: |-
     }
   }
   ```
+
+  ## Destination bucket that other buckets replicate into
+
+  Destination deployment, which creates the replication role:
+
+  ```hcl
+  terraform {
+    source = "git::https://github.com/cloudopsworks/terraform-module-aws-s3-bucket.git?ref=x.y.z"
+  }
+
+  inputs = {
+    name                 = "myorg-data-replica"
+    random_bucket_suffix = false
+
+    bucket_config = {
+      versioning = true
+      replication_destination = {
+        create_role    = true
+        source_buckets = ["arn:aws:s3:::myorg-data"]
+      }
+    }
+  }
+  ```
+
+  Source deployment, in the same AWS account:
+
+  ```hcl
+  terraform {
+    source = "git::https://github.com/cloudopsworks/terraform-module-aws-s3-bucket.git?ref=x.y.z"
+  }
+
+  dependency "replica" {
+    config_path = "../data-replica"
+  }
+
+  inputs = {
+    name                 = "myorg-data"
+    random_bucket_suffix = false
+
+    bucket_config = {
+      versioning = true
+      replication = {
+        role = dependency.replica.outputs.replication_role_arn
+        rules = [
+          {
+            id                        = "replicate-all"
+            status                    = true
+            delete_marker_replication = false
+            destination = {
+              bucket = dependency.replica.outputs.bucket_arn
+            }
+          }
+        ]
+      }
+    }
+  }
+  ```
+
+  ## Initial replication of an existing bucket
+
+  This example takes `myorg-data`, a bucket that already holds objects, and replicates all of it to
+  `myorg-data-replica` in the same AWS account. New objects are copied by the replication rule, existing objects by a
+  one-time S3 Batch Replication job.
+
+  `myorg-data` must already be managed by this module. If it was created elsewhere, import it into the deployment first,
+  otherwise the apply tries to create a bucket whose name is taken. The YAML below shows only the replication settings:
+  add them to your existing `bucket_config` and keep everything else as it is.
+
+  **1. Apply the destination bucket.** It creates the replication role used by the source bucket.
+
+  ```yaml
+  # data-replica/inputs.yaml
+  name: myorg-data-replica
+  random_bucket_suffix: false
+  bucket_config:
+    versioning: true
+    replication_destination:
+      create_role: true
+      source_buckets:
+        - arn:aws:s3:::myorg-data
+  ```
+
+  **2. Apply the source bucket** with the replication rule and the job role. `report_bucket` must already exist and
+  cannot be the source bucket, because the reports would be replicated too.
+
+  ```yaml
+  # data/inputs.yaml
+  name: myorg-data
+  random_bucket_suffix: false
+  bucket_config:
+    versioning: true
+    replication:
+      role: arn:aws:iam::123456789012:role/myorg-data-replica-replication # replication_role_arn output of data-replica
+      rules:
+        - id: replicate-all
+          status: true
+          delete_marker_replication: false
+          destination:
+            bucket: arn:aws:s3:::myorg-data-replica
+      batch_job:
+        create_role: true
+        report_bucket: arn:aws:s3:::myorg-reports
+  ```
+
+  **3. Start the job.** Wait a few minutes after step 2 for the replication rule to take effect. Review the command
+  first: the job starts without further confirmation, and AWS charges for the job, the requests and any data transfer.
+
+  ```sh
+  cd data
+  terragrunt output -raw replication_job_command          # review
+  JOB_ID=$(sh -c "$(terragrunt output -raw replication_job_command) --query JobId --output text")
+  ```
+
+  The person or pipeline running it needs `s3:CreateJob`, `s3:DescribeJob`, `iam:PassRole` on the job role, and read
+  access to the Terraform state. Step 5 also needs `s3:GetObject` on both buckets.
+
+  **4. Follow the job** until its status is `Complete`, `Failed` or `Cancelled`. If it is `Complete`, check
+  `NumberOfTasksFailed`. Otherwise, read `Failures`:
+
+  ```sh
+  aws s3control describe-job --region us-east-1 --account-id 123456789012 --job-id "$JOB_ID" \
+    --query 'Job.{Status:Status,Progress:ProgressSummary,Failures:FailureReasons}'
+  ```
+
+  **5. Check an object** that existed before step 2. The source shows `COMPLETED`, the copy shows `REPLICA`:
+
+  ```sh
+  aws s3api head-object --bucket myorg-data --key path/to/object --query ReplicationStatus
+  aws s3api head-object --bucket myorg-data-replica --key path/to/object --query ReplicationStatus
+  ```
+
+  **6. Finish.** If some tasks failed, find the reason in the report under `batch-replication-report/`, fix it, and run
+  the command again: by default it only picks up objects that were never replicated or that failed. Once everything is
+  copied, set `batch_job.create_role: false` to remove the job role. Replication of new objects is not affected.
+
+  Before starting the job, keep in mind:
+
+  - Disable lifecycle rules on both buckets while the job runs, or the copy can end up different from the source.
+  - Objects in Glacier Flexible Retrieval or Glacier Deep Archive are not replicated. Objects in the Intelligent-Tiering
+    archive tiers must be restored first.
+  - All versions of each object are replicated, not only the latest one.
+  - To fill a new destination with objects that were already replicated elsewhere, set
+    `object_statuses: [NONE, FAILED, COMPLETED]`.
+  - For SSE-KMS, the replication rule and the replication role need the KMS settings described in
+    *Replicating other buckets into this bucket*. The job role only needs `report_kms_key_arn`, and only when the report
+    bucket uses SSE-KMS. That key's policy must also allow the job role.
 
 # How to get started quickly
 quickstart: |-

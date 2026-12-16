@@ -72,6 +72,8 @@ variable "short_system_name" {
 #    restrict_public_buckets: true | false    # (optional) defaults to true
 #  server_side_encryption_configuration: # (optional) defaults to {}
 #    rule:
+#      bucket_key_enabled: true | false # (optional) defaults to false - S3 Bucket Keys, reduces KMS requests
+#                                       # and cost, only effective with aws:kms. Applies to new objects only.
 #      apply_server_side_encryption_by_default:
 #        sse_algorithm: AES256 | aws:kms
 #        kms_master_key_id: <KMS Key ARN> # (optional) only if sse_algorithm is aws:kms
@@ -162,6 +164,33 @@ variable "short_system_name" {
 #          prefix: <prefix> # (optional)
 #          tags: # (optional) defaults to {}
 #            key: value # (optional) additional tags can be added here
+#    batch_job: # (optional) defaults to {} - S3 Batch Replication, copies objects that existed before the rules.
+#               # The job itself is started with the command in the replication_job_command output.
+#      create_role: true | false # (optional) defaults to false - creates the IAM role that S3 Batch Operations
+#                                # assumes. Requires versioning: true.
+#      role_name: <IAM role name> # (optional) defaults to <bucket name>-batch-replication, shortened with a hash
+#                                # when it exceeds 64 characters
+#      object_statuses: [NONE, FAILED, COMPLETED, REPLICA] # (optional) defaults to [NONE, FAILED] - replication
+#                                # statuses to include: never replicated, failed, already replicated, replicas
+#      report_bucket: <bucket ARN> # (optional) defaults to null (no report) - bucket for the completion report,
+#                                # must not be this bucket
+#      report_prefix: <prefix> # (optional) defaults to batch-replication-report, without trailing slash
+#      report_kms_key_arn: <KMS Key ARN> # (optional) only if report_bucket is encrypted with SSE-KMS
+#  replication_destination: # (optional) defaults to {} - lets other buckets replicate INTO this bucket
+#    create_role: true | false # (optional) defaults to false - creates the IAM role S3 assumes to replicate
+#                              # the source buckets into this bucket. Requires versioning: true.
+#                              # Only for source buckets in this bucket's own AWS account.
+#    role_name: <IAM role name> # (optional) defaults to <bucket name>-replication, shortened with a hash
+#                              # when it exceeds 64 characters
+#    source_buckets: # (required when create_role is true) source bucket ARNs, no wildcards or object paths
+#      - <source bucket ARN>
+#    source_kms_key_arns: # (optional) defaults to [] - KMS key ARNs that encrypt the source objects,
+#                         # only for SSE-KMS sources
+#      - <KMS Key ARN>
+#    kms_key_arn: <KMS Key ARN> # (optional) key that encrypts the replicas in this bucket, defaults to
+#                               # kms_master_key_id in server_side_encryption_configuration. Required when
+#                               # that value is a key ID or alias, or when replicas use a different key.
+#                               # Must be in this bucket's region.
 #  tags: # (optional) defaults to {}
 #    key: value # (optional) additional tags can be added here
 variable "bucket_config" {
